@@ -7,14 +7,18 @@
 #     Windows IdleTimer. When spawned via Git Bash `nohup powershell &` the
 #     process loses that binding and SendKeys silent-fails -- that was the
 #     root cause of the previous "running but ineffective" state.
-#   - Polls the holders directory every 60 seconds. Injects fake activity
-#     only while at least one holder file exists. The agent-caffeine CLI
-#     only creates/deletes holder files; it no longer spawns any process.
+#   - Polls the holders directory every 20 seconds (tick). Injects fake
+#     activity only while at least one holder file exists. The agent-caffeine
+#     CLI only creates/deletes holder files; it no longer spawns any process.
 #     This separation means an agent-caffeine bug or crash cannot leak a
 #     process.
-#   - Interval = 60s. Sleep timeouts on this PC are AC=300s / DC=180s, so
-#     60s gives 3x margin against the tightest (DC) threshold. The old 240s
-#     was longer than DC 180s and let the machine sleep.
+#   - Tick and injection are separate. The tick (20s) writes the heartbeat,
+#     and janitor treats a heartbeat older than 90s as a hang, so the tick
+#     must stay well under 90s. Injection runs every 120s (user choice on
+#     2026-10-26, to inject less often). Sleep timeouts on this PC are
+#     AC=300s / DC=180s; with a 20s tick the worst-case idle before an
+#     injection is about 140s, still under DC 180s. The old 240s was longer
+#     than DC 180s and let the machine sleep.
 #
 # Triple defense (documented per line inside the loop):
 #   1) SetThreadExecutionState(0x80000003) -- effective on non-GPO-managed hosts
@@ -23,7 +27,8 @@
 #
 # Env vars:
 #   AGENT_CAFFEINE_STATE        state dir (default: $env:USERPROFILE\.local\state\agent-caffeine)
-#   AGENT_CAFFEINE_INTERVAL_SEC injection interval seconds (default: 60)
+#   AGENT_CAFFEINE_INTERVAL_SEC tick seconds: holder check + heartbeat (default: 20)
+#   AGENT_CAFFEINE_INJECT_SEC   injection interval seconds (default: 120)
 #   AGENT_CAFFEINE_LOG          log file (default: $stateDir\daemon.log)
 #   AGENT_CAFFEINE_WATCH_VSCODE opt-in: '1'/'true' auto-holds a 'vscode-alive'
 #                               holder while any VSCode process is running.
@@ -46,6 +51,7 @@ $ErrorActionPreference = 'Continue'
 $stateDir = if ($env:AGENT_CAFFEINE_STATE) { $env:AGENT_CAFFEINE_STATE } else { Join-Path $env:USERPROFILE '.local\state\agent-caffeine' }
 $holdersDir = Join-Path $stateDir 'holders'
 $intervalSec = if ($env:AGENT_CAFFEINE_INTERVAL_SEC) { [int]$env:AGENT_CAFFEINE_INTERVAL_SEC } else { 20 }
+$injectSec = if ($env:AGENT_CAFFEINE_INJECT_SEC) { [int]$env:AGENT_CAFFEINE_INJECT_SEC } else { 120 }
 $logFile = if ($env:AGENT_CAFFEINE_LOG) { $env:AGENT_CAFFEINE_LOG } else { Join-Path $stateDir 'daemon.log' }
 $pidFile = Join-Path $stateDir 'daemon.pid'
 $heartbeatFile = Join-Path $stateDir 'daemon.heartbeat'
@@ -136,7 +142,7 @@ function Update-VSCodeHolder {
     }
 }
 
-Write-Log "daemon started pid=$PID interval=${intervalSec}s stateDir=$stateDir"
+Write-Log "daemon started pid=$PID interval=${intervalSec}s inject=${injectSec}s stateDir=$stateDir"
 
 # ES_CONTINUOUS is retained by the process, so set it once up front.
 # Ineffective under strict GPO -- kept as belt-and-braces for other hosts.
@@ -157,6 +163,7 @@ if ($null -ne $vscodeState) {
 $lastVSCodeState = $vscodeState
 
 $lastHolderCount = -1
+$lastInject = 0
 try {
     while ($true) {
         # Update VSCode state BEFORE Get-HolderCount so a fresh transition
@@ -171,7 +178,9 @@ try {
             $lastVSCodeState = $vscodeState
         }
         $holders = Get-HolderCount
-        if ($holders -gt 0) {
+        $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+        if ($holders -gt 0 -and ($now - $lastInject) -ge $injectSec) {
+            $lastInject = $now
             # Re-assert ES_CONTINUOUS defensively.
             [Win32.Power]::SetThreadExecutionState(2147483651) | Out-Null
             # F15: virtual key that produces no visible input.
@@ -182,7 +191,10 @@ try {
                 [System.Windows.Forms.Cursor]::Position = [System.Drawing.Point]::new($pos.X + 1, $pos.Y)
                 [System.Windows.Forms.Cursor]::Position = $pos
             } catch { Write-Log "Cursor move failed: $_" }
-        } else {
+        } elseif ($holders -eq 0) {
+            # Reset so the first holder after an idle period injects on the
+            # next tick instead of waiting for the rest of $injectSec.
+            $lastInject = 0
             # No holders: release ES_CONTINUOUS so the OS can sleep normally.
             [Win32.Power]::SetThreadExecutionState(2147483648) | Out-Null
         }

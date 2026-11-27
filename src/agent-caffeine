@@ -112,6 +112,17 @@ stop_caffeinate() { :; }
 #   (LastTaskResult=267009 "task is currently running")、`schtasks /Run` して
 #   もキューイングされず新プロセスが上がらない。そのため /End で State を
 #   Ready に落としてから /Run する。/End 自体は既に死んでる状態でも副作用なし。
+#
+# 罠 (2026-10-26 実測):
+#   タスクの Action は wscript.exe (run-hidden.vbs) で、daemon.ps1 の
+#   powershell はその子として起動したあと wscript は終わる。このため /End では
+#   既存の daemon が止まらず、/Run のたびに daemon が増えていた (3 つ同時に
+#   動いていた)。起動し直す前に、daemon.ps1 を実行している powershell を
+#   すべて止める。
+kill_daemons() {
+  powershell.exe -NoProfile -WindowStyle Hidden -Command "Get-CimInstance Win32_Process -Filter \"Name='powershell.exe' OR Name='pwsh.exe'\" | Where-Object { \$_.ProcessId -ne \$PID -and \$_.CommandLine -match 'daemon\.ps1' } | ForEach-Object { Stop-Process -Id \$_.ProcessId -Force -ErrorAction SilentlyContinue }" >/dev/null 2>&1 || true
+}
+
 ensure_daemon() {
   local reason="${1:-dead}"
   if daemon_running && ! daemon_heartbeat_stale; then return 0; fi
@@ -119,6 +130,7 @@ ensure_daemon() {
   rm -f "$DAEMON_PID_FILE" "$DAEMON_HEARTBEAT_FILE"
   # State=Running の zombie を落として次の /Run を確実に受け付けさせる
   schtasks.exe //End //TN "agent-caffeine-daemon" >/dev/null 2>&1 || true
+  kill_daemons
   schtasks.exe //Run //TN "agent-caffeine-daemon" >/dev/null 2>&1 || true
   # /Run はキュー投入だけで返るので、実際に daemon が上がって pid file を
   # 書くまで最大 10 秒 poll する。呼び出し元 (acquire) が「上がってる想定」で
@@ -269,6 +281,7 @@ cmd_repair() {
   log "repair: forcing daemon restart"
   rm -f "$DAEMON_PID_FILE" "$DAEMON_HEARTBEAT_FILE"
   schtasks.exe //End //TN "agent-caffeine-daemon" >/dev/null 2>&1 || true
+  kill_daemons
   sleep 1
   schtasks.exe //Run //TN "agent-caffeine-daemon" >/dev/null 2>&1 || true
   local i
