@@ -1,0 +1,6 @@
+# bash で動くファイルは、どの PC で checkout しても LF にする。
+# Git for Windows の既定は core.autocrlf=true で、checkout のときに CRLF に変える。
+# CRLF になった bash スクリプトは行末の \r を読み違えて止まる
+# (janitor が裏で止まり、作業中に PC がスリープする)。
+*.sh                text eol=lf
+src/agent-caffeine  text eol=lf
