@@ -30,6 +30,9 @@
 #   AGENT_CAFFEINE_INTERVAL_SEC tick seconds: holder check + heartbeat (default: 20)
 #   AGENT_CAFFEINE_INJECT_SEC   injection interval seconds (default: 120)
 #   AGENT_CAFFEINE_LOG          log file (default: $stateDir\daemon.log)
+#   AGENT_CAFFEINE_LOG_MAX      rotate the log when it reaches this many bytes
+#                               (default: 1 MiB, roughly a month of normal use)
+#   AGENT_CAFFEINE_LOG_KEEP     rotated generations to keep, .1 to .N (default: 3)
 #   AGENT_CAFFEINE_WATCH_VSCODE opt-in: '1'/'true' auto-holds a 'vscode-alive'
 #                               holder while any VSCode process is running.
 #                               Default OFF.
@@ -53,6 +56,8 @@ $holdersDir = Join-Path $stateDir 'holders'
 $intervalSec = if ($env:AGENT_CAFFEINE_INTERVAL_SEC) { [int]$env:AGENT_CAFFEINE_INTERVAL_SEC } else { 20 }
 $injectSec = if ($env:AGENT_CAFFEINE_INJECT_SEC) { [int]$env:AGENT_CAFFEINE_INJECT_SEC } else { 120 }
 $logFile = if ($env:AGENT_CAFFEINE_LOG) { $env:AGENT_CAFFEINE_LOG } else { Join-Path $stateDir 'daemon.log' }
+$logMaxBytes = if ($env:AGENT_CAFFEINE_LOG_MAX) { [long]$env:AGENT_CAFFEINE_LOG_MAX } else { 1MB }
+$logKeep = if ($env:AGENT_CAFFEINE_LOG_KEEP) { [int]$env:AGENT_CAFFEINE_LOG_KEEP } else { 3 }
 $pidFile = Join-Path $stateDir 'daemon.pid'
 $heartbeatFile = Join-Path $stateDir 'daemon.heartbeat'
 
@@ -86,7 +91,26 @@ Add-Type -Namespace Win32 -Name Power -MemberDefinition @'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
+# Without rotation daemon.log grew without limit (4.6 MB by 2026-11-27).
+# Rotating here is safe because Out-File opens and closes the file on every
+# write, so nothing holds it open between writes. A failed rename (e.g. the
+# file is briefly open elsewhere) is skipped and retried on the next write.
+function Invoke-LogRotation {
+    $item = Get-Item -LiteralPath $logFile -ErrorAction SilentlyContinue
+    if (-not $item -or $item.Length -lt $logMaxBytes) { return }
+    try {
+        Remove-Item -LiteralPath "$logFile.$logKeep" -Force -ErrorAction SilentlyContinue
+        for ($i = $logKeep - 1; $i -ge 1; $i--) {
+            if (Test-Path -LiteralPath "$logFile.$i") {
+                Move-Item -LiteralPath "$logFile.$i" -Destination "$logFile.$($i + 1)" -Force -ErrorAction Stop
+            }
+        }
+        Move-Item -LiteralPath $logFile -Destination "$logFile.1" -Force -ErrorAction Stop
+    } catch { }
+}
+
 function Write-Log($msg) {
+    Invoke-LogRotation
     "[$(Get-Date -Format s)] $msg" | Out-File -Append $logFile -Encoding utf8
 }
 

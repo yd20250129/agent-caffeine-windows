@@ -42,7 +42,7 @@
   <Actions Context="Author">
     <Exec>
       <Command>wscript.exe</Command>
-      <Arguments>"C:\Users\N196893\agent-caffeine-windows\task-scheduler\run-hidden.vbs" "C:\Users\N196893\AppData\Local\Programs\Git\bin\bash.exe -c '/c/Users/N196893/agent-caffeine-windows/src/agent-caffeine janitor &gt;&gt; /c/Users/N196893/.local/state/agent-caffeine/janitor.log 2&gt;&amp;1'"</Arguments>
+      <Arguments>"C:\Users\N196893\agent-caffeine-windows\task-scheduler\run-hidden.vbs" "C:\Users\N196893\AppData\Local\Programs\Git\bin\bash.exe -c '/c/Users/N196893/agent-caffeine-windows/src/janitor-run.sh'"</Arguments>
     </Exec>
   </Actions>
 </Task>
